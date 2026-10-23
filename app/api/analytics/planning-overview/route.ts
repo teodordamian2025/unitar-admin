@@ -220,11 +220,21 @@ export async function GET(request: NextRequest) {
 
     planificariQuery += ` ORDER BY pz.data_planificare ASC, pz.utilizator_nume ASC`;
 
-    const [planificariRows] = await bigquery.query({
+    const [rawPlanificariRows] = await bigquery.query({
       query: planificariQuery,
       params,
       types,
       location: 'EU'
+    });
+
+    // Deduplicare după pz.id: dacă Proiecte/Subproiecte/Sarcini conțin rânduri duplicate
+    // pentru același ID, LEFT JOIN-urile multiplică alocarea (apare de 2 ori în UI,
+    // iar ștergerea - care se face după id - le elimină pe amândouă).
+    const seenPlanificariIds = new Set<string>();
+    const planificariRows = (rawPlanificariRows as any[]).filter((row: any) => {
+      if (seenPlanificariIds.has(row.id)) return false;
+      seenPlanificariIds.add(row.id);
+      return true;
     });
 
     // 3. Procesează datele pentru format calendar
