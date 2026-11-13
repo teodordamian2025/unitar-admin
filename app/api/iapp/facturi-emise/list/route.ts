@@ -198,7 +198,8 @@ export async function GET(req: NextRequest) {
         ON fe.factura_generata_id IS NULL
         AND fg_serie.id = inc_serie.factura_id
       WHERE ${whereClause}
-      ORDER BY fe.${orderBy} ${orderDir.toUpperCase()}
+      -- Tiebreaker pe id: fără el, paginarea cu OFFSET poate repeta/sări rânduri cu aceeași dată
+      ORDER BY fe.${orderBy} ${orderDir.toUpperCase()}, fe.id ${orderDir.toUpperCase()}
       LIMIT ${limit}
       OFFSET ${offset}
     `;
@@ -208,7 +209,10 @@ export async function GET(req: NextRequest) {
       SELECT
         COUNT(*) as total,
         COUNT(DISTINCT fe.cif_client) as total_clienti,
-        SUM(COALESCE(fe.valoare_ron, fe.valoare_totala)) as valoare_totala_ron,
+        -- Facturile respinse de ANAF (EROARE) nu sunt facturi valide -> excluse din valoare.
+        -- Stornările au valoare negativă și se scad automat.
+        SUM(IF(fe.status_anaf = 'EROARE', 0, COALESCE(fe.valoare_ron, fe.valoare_totala))) as valoare_totala_ron,
+        SUM(IF(fe.status_anaf = 'EROARE', COALESCE(fe.valoare_ron, fe.valoare_totala), 0)) as valoare_respinsa_ron,
         COUNTIF(fe.status_anaf = 'CONFIRMAT') as facturi_confirmate,
         COUNTIF(fe.status_anaf = 'DESCARCAT') as facturi_descarcate,
         COUNTIF(fe.status_anaf = 'EROARE') as facturi_erori
@@ -243,6 +247,7 @@ export async function GET(req: NextRequest) {
         total_facturi: parseInt(statsRow.total) || 0,
         total_clienti: parseInt(statsRow.total_clienti) || 0,
         valoare_totala_ron: parseFloat(statsRow.valoare_totala_ron) || 0,
+        valoare_respinsa_ron: parseFloat(statsRow.valoare_respinsa_ron) || 0,
         facturi_confirmate: parseInt(statsRow.facturi_confirmate) || 0,
         facturi_descarcate: parseInt(statsRow.facturi_descarcate) || 0,
         facturi_erori: parseInt(statsRow.facturi_erori) || 0

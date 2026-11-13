@@ -62,6 +62,7 @@ interface FilteredStats {
   total_facturi: number;
   total_clienti: number;
   valoare_totala_ron: number;
+  valoare_respinsa_ron?: number;
   facturi_confirmate: number;
   facturi_descarcate: number;
   facturi_erori: number;
@@ -561,6 +562,12 @@ export default function FacturiEmisePage() {
               <div style={{ fontSize: '14px', color: '#6b7280' }}>Valoare Totala (filtrata)</div>
               <div style={{ fontSize: '24px', fontWeight: '700', color: '#1f2937', marginTop: '4px' }}>
                 {(filteredStats?.valoare_totala_ron ?? stats?.valoare_totala_ron ?? 0).toLocaleString('ro-RO', { minimumFractionDigits: 2 })} RON
+              </div>
+              <div style={{ fontSize: '12px', color: '#9ca3af', marginTop: '4px' }}>
+                cu TVA, stornari scazute
+                {(filteredStats?.valoare_respinsa_ron ?? 0) !== 0 && (
+                  <> · exclus {(filteredStats?.valoare_respinsa_ron ?? 0).toLocaleString('ro-RO', { minimumFractionDigits: 2 })} RON respinse ANAF</>
+                )}
               </div>
             </div>
 

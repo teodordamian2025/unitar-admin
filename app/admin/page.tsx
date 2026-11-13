@@ -16,6 +16,7 @@ import ModernLayout from '@/app/components/ModernLayout';
 import { LiveMetrics, LiveNotifications, RealtimeProvider } from '@/app/components/realtime';
 import { toast } from 'react-toastify';
 import { isMobileDevice } from '@/app/lib/isMobileDevice';
+import CashflowChart from '@/app/components/financiar/CashflowChart';
 
 interface KPIData {
   cashFlow: {
@@ -837,6 +838,9 @@ export default function AdminPage() {
           </p>
         </div>
       </div>
+
+      {/* Cashflow - grafic comun cu /admin/mobil/financiar, cu filtre de perioadă */}
+      <CashflowChart variant="desktop" />
 
       {/* Quick Actions Bar */}
       <div style={{

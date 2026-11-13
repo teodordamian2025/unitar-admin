@@ -287,7 +287,7 @@ export async function GET(req: NextRequest) {
       SELECT
         COUNT(*) as total_facturi,
         COUNT(DISTINCT cif_client) as total_clienti,
-        SUM(valoare_ron) as valoare_totala_ron,
+        SUM(IF(status_anaf = 'EROARE', 0, COALESCE(valoare_ron, valoare_totala))) as valoare_totala_ron,
         MAX(data_preluare) as ultima_sincronizare,
         COUNTIF(status_anaf = 'CONFIRMAT') as facturi_confirmate,
         COUNTIF(status_anaf = 'DESCARCAT') as facturi_descarcate,
