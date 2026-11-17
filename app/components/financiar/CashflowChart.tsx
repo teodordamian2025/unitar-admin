@@ -57,6 +57,14 @@ interface ApiTotals {
   net: number;
 }
 
+interface StornoPereche {
+  serie_storno: string | null;
+  data_storno: string | null;
+  valoare_storno: number;
+  serie_originala: string | null;
+  data_originala: string | null;
+}
+
 interface ChartPoint {
   label: string;
   incasari: number;
@@ -117,7 +125,14 @@ function formatDateRO(iso: string): string {
   return `${d}.${m}.${y}`;
 }
 
-function readStored(key: string): { preset: CashflowPreset; start?: string; end?: string } | null {
+interface StoredState {
+  preset: CashflowPreset;
+  start?: string;
+  end?: string;
+  stornoLaOriginal?: boolean;
+}
+
+function readStored(key: string): StoredState | null {
   try {
     const raw = window.localStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
@@ -126,9 +141,10 @@ function readStored(key: string): { preset: CashflowPreset; start?: string; end?
   }
 }
 
-function writeStored(key: string, value: { preset: CashflowPreset; start?: string; end?: string }) {
+function writeStored(key: string, value: Partial<StoredState>) {
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    const prev = readStored(key) || { preset: 'un_an' };
+    window.localStorage.setItem(key, JSON.stringify({ ...prev, ...value }));
   } catch {
     /* storage indisponibil — ignorăm */
   }
@@ -152,6 +168,10 @@ export default function CashflowChart({ variant = 'desktop', defaultPreset = 'un
   const [rows, setRows] = useState<ApiRow[] | null>(null);
   const [totals, setTotals] = useState<ApiTotals | null>(null);
   const [granularity, setGranularity] = useState<'day' | 'month'>('month');
+  // Stornarea e numărată la data facturii pe care o anulează (implicit DA), ca o
+  // factură greșită + stornarea ei din luna următoare să nu distorsioneze graficul.
+  const [stornoLaOriginal, setStornoLaOriginal] = useState(true);
+  const [stornari, setStornari] = useState<StornoPereche[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -159,6 +179,7 @@ export default function CashflowChart({ variant = 'desktop', defaultPreset = 'un
   useEffect(() => {
     const stored = readStored(storageKey);
     if (!stored) return;
+    if (stored.stornoLaOriginal === false) setStornoLaOriginal(false);
     if (stored.preset === 'custom' && stored.start && stored.end) {
       setPreset('custom');
       setCustomStart(stored.start);
@@ -177,7 +198,11 @@ export default function CashflowChart({ variant = 'desktop', defaultPreset = 'un
       try {
         setLoading(true);
         setError(null);
-        const params = new URLSearchParams({ start: range.start, end: range.end });
+        const params = new URLSearchParams({
+          start: range.start,
+          end: range.end,
+          storno_la_original: stornoLaOriginal ? '1' : '0',
+        });
         const res = await fetch(`/api/rapoarte/cashflow-monthly?${params.toString()}`, { cache: 'no-store' });
         const json = await res.json();
         if (!json.success) throw new Error(json.error || 'Eroare');
@@ -185,6 +210,7 @@ export default function CashflowChart({ variant = 'desktop', defaultPreset = 'un
         setRows(json.data as ApiRow[]);
         setTotals(json.totals as ApiTotals);
         setGranularity(json.range?.granularity === 'day' ? 'day' : 'month');
+        setStornari(Array.isArray(json.stornari_perechi) ? json.stornari_perechi : []);
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Eroare la încărcare');
       } finally {
@@ -194,7 +220,7 @@ export default function CashflowChart({ variant = 'desktop', defaultPreset = 'un
     return () => {
       cancelled = true;
     };
-  }, [range.start, range.end]);
+  }, [range.start, range.end, stornoLaOriginal]);
 
   const points: ChartPoint[] = useMemo(
     () =>
@@ -217,7 +243,12 @@ export default function CashflowChart({ variant = 'desktop', defaultPreset = 'un
     }
     const r = presetRange(p);
     setRange(r);
-    writeStored(storageKey, { preset: p });
+    writeStored(storageKey, { preset: p, start: undefined, end: undefined });
+  };
+
+  const toggleStorno = (v: boolean) => {
+    setStornoLaOriginal(v);
+    writeStored(storageKey, { stornoLaOriginal: v });
   };
 
   const applyCustom = () => {
@@ -419,9 +450,48 @@ export default function CashflowChart({ variant = 'desktop', defaultPreset = 'un
         )}
       </div>
 
+      <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <label
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            fontSize: 12,
+            color: '#334155',
+            cursor: 'pointer',
+            userSelect: 'none',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={stornoLaOriginal}
+            onChange={(e) => toggleStorno(e.target.checked)}
+            style={{ width: 16, height: 16, cursor: 'pointer' }}
+          />
+          Stornări la data facturii anulate
+        </label>
+        {stornari.length > 0 && (
+          <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.5 }}>
+            {stornoLaOriginal ? 'Mutate la factura originală: ' : 'Stornări în altă lună decât factura originală: '}
+            {stornari.slice(0, isMobile ? 3 : 6).map((st, i) => (
+              <span key={`${st.serie_storno}-${st.data_storno}-${i}`}>
+                {i > 0 ? ' · ' : ''}
+                <strong style={{ fontWeight: 600, color: '#475569' }}>{st.serie_storno || 'fără serie'}</strong>
+                {st.data_storno ? ` (${formatDateRO(st.data_storno)}, ${formatMoney(st.valoare_storno)})` : ''}
+                {' → '}
+                {st.serie_originala || '?'}
+                {st.data_originala ? ` (${formatDateRO(st.data_originala)})` : ''}
+              </span>
+            ))}
+            {stornari.length > (isMobile ? 3 : 6) ? ` · +${stornari.length - (isMobile ? 3 : 6)}` : ''}
+          </div>
+        )}
+      </div>
+
       <p style={{ fontSize: 11, color: '#94a3b8', margin: '8px 0 0 0', lineHeight: 1.4 }}>
         Facturi emise = toate facturile din SPV ANAF (aplicație + externe, ex. FGO), cu TVA, stornări scăzute,
-        fără cele respinse de ANAF. Încasări/plăți = extrasele bancare importate.
+        fără cele respinse de ANAF. Stornarea e asociată facturii anulate după serie (ex. F645S → F645) sau, dacă e
+        unică, după client + valoare opusă. Încasări/plăți = extrasele bancare importate.
       </p>
     </section>
   );

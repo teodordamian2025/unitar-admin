@@ -9,6 +9,8 @@
 //   start=YYYY-MM-DD   (default: prima zi a lunii de acum 11 luni)
 //   end=YYYY-MM-DD     (default: azi)
 //   granularity=auto|month|day  (auto: zilnic dacă perioada ≤ 62 zile)
+//   storno_la_original=1|0  (default 1: stornarea e numărată la data facturii
+//                            pe care o anulează, nu la data ei — vezi perechi_storno)
 //
 // SURSĂ FACTURI EMISE (13.11.2026):
 //   - FacturiEmiseANAF_v2 = TOATE facturile emise de societate în SPV
@@ -108,8 +110,76 @@ export async function GET(request: NextRequest) {
         ? `GENERATE_DATE_ARRAY(DATE(@start), DATE(@end), INTERVAL 1 DAY)`
         : `GENERATE_DATE_ARRAY(DATE_TRUNC(DATE(@start), MONTH), DATE_TRUNC(DATE(@end), MONTH), INTERVAL 1 MONTH)`;
 
+    // Stornări: implicit le atribuim datei facturii pe care o anulează, ca o factură
+    // emisă greșit într-o lună și stornată în luna următoare să nu distorsioneze graficul.
+    const stornoLaOriginal = sp.get('storno_la_original') !== '0';
+
+    // CTE-uri comune (query principal + lista stornărilor ajustate)
+    const baseCtes = `
+      anaf AS (
+        SELECT
+          id, cif_client, serie_numar, data_factura, trimisa_de, storno_pentru_factura_id,
+          COALESCE(valoare_ron, valoare_totala, 0) AS val,
+          REGEXP_REPLACE(UPPER(COALESCE(serie_numar, '')), r'[^A-Z0-9]', '') AS ns
+        FROM ${TABLE_FACTURI_ANAF}
+        WHERE activ = TRUE
+          AND COALESCE(status_anaf, '') != 'EROARE'
+      ),
+      candidati_storno AS (
+        -- Pentru fiecare stornare (valoare negativă) căutăm factura originală:
+        --   3 = legătură explicită storno_pentru_factura_id
+        --   2 = aceeași serie fără sufixul S (ex. "F 645S" -> "F645"), același client
+        --   1 = același client, valoare exact opusă (acceptat doar dacă e candidat unic)
+        SELECT
+          s.id AS storno_id,
+          s.serie_numar AS serie_storno,
+          s.data_factura AS data_storno,
+          s.val AS valoare_storno,
+          o.serie_numar AS serie_originala,
+          o.data_factura AS data_originala,
+          CASE
+            WHEN s.storno_pentru_factura_id = o.id THEN 3
+            WHEN s.ns != '' AND REGEXP_REPLACE(s.ns, r'S$', '') = o.ns THEN 2
+            ELSE 1
+          END AS prioritate
+        FROM anaf s
+        JOIN anaf o
+          ON s.val < 0 AND o.val > 0 AND o.id != s.id
+          AND o.data_factura <= s.data_factura
+          AND (
+            s.storno_pentru_factura_id = o.id
+            OR (
+              s.cif_client = o.cif_client
+              AND (
+                (s.ns != '' AND REGEXP_REPLACE(s.ns, r'S$', '') = o.ns)
+                OR ABS(s.val + o.val) < 0.01
+              )
+            )
+          )
+      ),
+      perechi_storno AS (
+        SELECT * EXCEPT (rn, n_p)
+        FROM (
+          SELECT
+            c.*,
+            ROW_NUMBER() OVER (PARTITION BY storno_id ORDER BY prioritate DESC, data_originala DESC) AS rn,
+            COUNT(*) OVER (PARTITION BY storno_id, prioritate) AS n_p
+          FROM candidati_storno c
+        )
+        WHERE rn = 1 AND (prioritate >= 2 OR n_p = 1)
+      ),
+      anaf_efectiv AS (
+        SELECT
+          a.*,
+          IF(@storno_la_original AND p.data_originala IS NOT NULL, p.data_originala, a.data_factura) AS data_efectiva
+        FROM anaf a
+        LEFT JOIN perechi_storno p ON p.storno_id = a.id
+      )
+    `;
+
     const query = `
-      WITH calendar AS (
+      WITH ${baseCtes},
+      calendar AS (
         SELECT FORMAT_DATE('${fmt}', d) AS period
         FROM UNNEST(${calendarArray}) AS d
       ),
@@ -121,13 +191,11 @@ export async function GET(request: NextRequest) {
       ),
       facturi_anaf AS (
         SELECT
-          ${bucket('data_factura')} AS period,
-          SUM(COALESCE(valoare_ron, valoare_totala, 0)) AS total,
-          SUM(IF(trimisa_de = 'Extern', COALESCE(valoare_ron, valoare_totala, 0), 0)) AS extern
-        FROM ${TABLE_FACTURI_ANAF}
-        WHERE activ = TRUE
-          AND COALESCE(status_anaf, '') != 'EROARE'
-          AND data_factura BETWEEN DATE(@start) AND DATE(@end)
+          ${bucket('data_efectiva')} AS period,
+          SUM(val) AS total,
+          SUM(IF(trimisa_de = 'Extern', val, 0)) AS extern
+        FROM anaf_efectiv
+        WHERE data_efectiva BETWEEN DATE(@start) AND DATE(@end)
         GROUP BY period
       ),
       facturi_app_vechi AS (
@@ -164,11 +232,33 @@ export async function GET(request: NextRequest) {
       ORDER BY c.period ASC
     `;
 
-    const [rows] = await bigquery.query({
-      query,
-      params: { start, end },
-      location: 'EU',
-    });
+    // Stornările care cad în alt interval (lună/zi) decât factura originală și ating perioada
+    const stornariQuery = `
+      WITH ${baseCtes}
+      SELECT serie_storno, data_storno, valoare_storno, serie_originala, data_originala
+      FROM perechi_storno
+      WHERE ${bucket('data_storno')} != ${bucket('data_originala')}
+        AND (
+          data_storno BETWEEN DATE(@start) AND DATE(@end)
+          OR data_originala BETWEEN DATE(@start) AND DATE(@end)
+        )
+      ORDER BY data_storno DESC
+    `;
+
+    const params = { start, end, storno_la_original: stornoLaOriginal };
+    const [[rows], [stornariRows]] = await Promise.all([
+      bigquery.query({ query, params, location: 'EU' }),
+      bigquery.query({ query: stornariQuery, params, location: 'EU' }),
+    ]);
+
+    const bqDate = (v: any): string | null => (v == null ? null : typeof v === 'string' ? v : v.value ?? String(v));
+    const stornari_perechi = (stornariRows as any[]).map((r) => ({
+      serie_storno: r.serie_storno,
+      data_storno: bqDate(r.data_storno),
+      valoare_storno: Number(r.valoare_storno) || 0,
+      serie_originala: r.serie_originala,
+      data_originala: bqDate(r.data_originala),
+    }));
 
     const data: CashflowRow[] = rows.map((row: any) => ({
       period: row.period,
@@ -196,6 +286,8 @@ export async function GET(request: NextRequest) {
         data,
         totals: { ...totals, net: totals.incasari - totals.plati },
         range: { start, end, granularity },
+        storno_la_original: stornoLaOriginal,
+        stornari_perechi,
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
