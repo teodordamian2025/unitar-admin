@@ -1289,3 +1289,25 @@ Activează tabul "Mai mult" din `MobileBottomNav` care era pasiv.
 
 - **v1 (Faze 0-4):** 7-11 zile cu testare.
 - **v2 (Faza 5):** +3-5 zile.
+
+---
+
+## 🔁 RETRY AUTOMAT FACTURI iapp.ro → e-Factura — 09.12.2026
+
+**Problema:** iapp.ro răspunde HTTP 200 și pune rezultatul în `status` din corp. Codul verifica doar `response.ok`, deci respingerile erau salvate ca `trimisa`, utilizatorul vedea toast de succes, iar retry-ul (GitHub Actions `repository_dispatch`) nu pornea. Pe date reale: 32 de facturi respinse, unele retrimise manual după până la 26 de zile.
+
+**Răspunsuri iapp.ro reale** (`emite/factura-v2`):
+- `SUCCESS` → emisă; numărul e în `data.numar` (iapp NU întoarce `id_factura`).
+- `WAITING` + `error_code 101` „CIF-ul a fost adăugat pentru verificare. Te rugăm să încerci peste câteva minute.” → **temporar** (cazul cel mai frecvent: client nou) → retry automat.
+- `ERROR` (CUI/CNP invalid, județ lipsă, firmă inactivă, `022` număr existent...) → **definitiv** → notificare imediată, fără retry.
+- fără `status` (ex. Imunify360 bot-protection), HTTP 5xx, timeout → temporar.
+- Log `IappFacturiEmise_v2.status`: `trimisa` | `error` (temporar) | `respinsa` (definitiv) | `renuntat` (marcaj cron).
+- `FacturiGenerate_v2.efactura_status` rămâne `draft` pentru facturile iapp (intenționat; vechiul update nu rula niciodată), starea reală vine din log.
+
+**Acum:**
+- `lib/iapp-emit.ts` — `emitFacturaIapp()` (logica comună de emitere) + `parseIappEmitResponse()` (citește `status` din corp) + `iappStareSql()` (starea per factură din `IappFacturiEmise_v2`).
+- `/api/iapp/emit-invoice` — folosește lib-ul; la respingere întoarce mesajul real iapp.ro (apare în toast).
+- `/api/iapp/retry-failed` GET — **Vercel Cron** (`vercel.json`, la 10 min, auth `Bearer CRON_SECRET`). Backoff 5m/15m/30m/1h/3h pentru erori temporare; după 6 eșecuri, sau imediat la o eroare definitivă, inserează un rând `status='renuntat'` și notifică adminii (`factura_iapp_esuat`, fallback email direct). `?dry=1` doar listează candidații.
+- Anti-duplicat: nu retrimite dacă factura apare deja în `FacturiEmiseANAF_v2` (sync iapp) sau dacă există o trimitere reușită.
+- Lista facturi (`/api/actions/invoices/list` + `FacturiList.tsx`): câmpuri `iapp_status` / `iapp_eroare`, badge roșu „Respinsă iapp - reîncerc” / „NETRIMISĂ e-Factura”, verde „Trimisă iapp”. O factură găsită în sync-ul e-Factura (`FacturiEmiseANAF_v2`) e considerată trimisă.
+- Log-ul `IappFacturiEmise_v2` se scrie doar cu INSERT (fără UPDATE pe streaming buffer). Workflow-ul `.github/workflows/iapp-retry.yml` a fost șters.

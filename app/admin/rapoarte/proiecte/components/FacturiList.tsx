@@ -72,6 +72,10 @@ interface Factura {
   is_storno?: boolean;
   storno_pentru_factura_id?: string;
   stornata_de_factura_id?: string;
+  // ✅ 09.12.2026: Stare trimitere iapp.ro (din IappFacturiEmise_v2)
+  iapp_status?: 'trimisa' | 'error' | 'respinsa' | 'renuntat' | null;
+  iapp_eroare?: string | null;
+  iapp_incercari_esuate?: number | null;
 }
 
 interface FacturiListProps {
@@ -404,6 +408,43 @@ export default function FacturiList({
       );
     }
 
+    // ✅ 09.12.2026: Factură respinsă de iapp.ro → NU a ajuns la e-Factura. Afișăm vizibil.
+    if (factura.iapp_status === 'error' || factura.iapp_status === 'respinsa' || factura.iapp_status === 'renuntat') {
+      const abandonata = factura.iapp_status !== 'error';
+      return (
+        <span
+          className={`px-2 py-1 rounded text-xs font-bold flex items-center gap-1 border ${abandonata ? 'bg-red-600 text-white border-red-700' : 'bg-red-100 text-red-800 border-red-300'}`}
+          title={
+            `NU a fost trimisă la e-Factura (respinsă de iapp.ro de ${factura.iapp_incercari_esuate || 1} ori).\n` +
+            `Eroare iapp.ro: ${factura.iapp_eroare || 'necunoscută'}\n` +
+            (factura.iapp_status === 'respinsa'
+              ? 'Eroare de date: corectează datele (client/factură) și folosește „Trimite ANAF” din meniul de acțiuni.'
+              : abandonata
+                ? 'Reîncercarea automată a renunțat. Folosește „Trimite ANAF” din meniul de acțiuni.'
+                : 'Se reîncearcă automat. Poți folosi și „Trimite ANAF” din meniul de acțiuni.')
+          }
+        >
+          <XCircle size={12} />
+          {abandonata ? 'NETRIMISĂ e-Factura' : 'Respinsă iapp - reîncerc'}
+        </span>
+      );
+    }
+
+    // ✅ 09.12.2026: Factură acceptată de iapp.ro (efactura_status rămâne 'draft' pentru facturile iapp)
+    if (factura.iapp_status === 'trimisa' &&
+        !eFacturaDetails[factura.id]?.anafStatus &&
+        (!factura.efactura_status || ['draft', 'trimisa_iapp'].includes(factura.efactura_status))) {
+      return (
+        <span
+          className="px-2 py-1 rounded text-xs font-medium bg-green-100 text-green-800 flex items-center gap-1"
+          title="Factura a fost acceptată de iapp.ro și transmisă la e-Factura"
+        >
+          <Send size={12} />
+          Trimisă iapp
+        </span>
+      );
+    }
+
     if (factura.efactura_enabled) {
       const eDetails = eFacturaDetails[factura.id];
       const anafStatus = eDetails?.anafStatus || factura.efactura_status;
@@ -451,6 +492,12 @@ export default function FacturiList({
           bgClass = 'bg-gray-100';
           textClass = 'text-gray-800';
           IconComponent = RotateCcw;
+          break;
+        case 'trimisa_iapp':
+          displayStatus = 'Trimisă iapp';
+          bgClass = 'bg-green-100';
+          textClass = 'text-green-800';
+          IconComponent = Send;
           break;
         default:
           displayStatus = 'Gata pentru ANAF';
@@ -1090,6 +1137,8 @@ export default function FacturiList({
 
     } catch (error) {
       showToast(`Eroare la trimiterea la ANAF: ${error instanceof Error ? error.message : 'Eroare necunoscuta'}`, 'error');
+      // Reîncarcă lista ca să apară badge-ul de factură respinsă
+      loadFacturi().catch(() => {});
     } finally {
       setProcessingActions(prev => ({ ...prev, [factura.id]: false }));
     }

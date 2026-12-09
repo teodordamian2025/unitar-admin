@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/iapp/retry-failed",
+      "schedule": "*/10 * * * *"
+    }
+  ]
+}

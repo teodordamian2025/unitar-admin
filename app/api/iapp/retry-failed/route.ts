@@ -1,22 +1,44 @@
 // ==================================================================
 // CALEA: app/api/iapp/retry-failed/route.ts
-// DESCRIERE: Procesează facturile iapp.ro eșuate și le retrimite
-//            Chemat de GitHub Actions (on-demand dispatch)
+// DESCRIERE: Reîncercare automată pentru facturile respinse de iapp.ro.
+//
+//   GET  - rulat de Vercel Cron (vezi vercel.json, la fiecare 10 minute).
+//          Găsește facturile al căror ultim răspuns iapp.ro a fost eroare și
+//          le retrimite cu backoff (5m, 15m, 30m, 1h, 3h) când respingerea e
+//          temporară (iapp "WAITING" - CIF în verificare, erori de rețea). După 6
+//          eșecuri, sau imediat la o eroare de date (iapp "ERROR"), renunță,
+//          marchează factura și notifică adminii (clopoțel + email).
+//          GET ?dry=1 doar listează candidații, fără să trimită nimic.
+//   POST - { factura_id } retrimite imediat o factură (manual / debug).
+//
+//   Ambele cer header Authorization: Bearer CRON_SECRET (Vercel Cron îl
+//   trimite automat când variabila CRON_SECRET e setată în proiect).
+//
+// Înlocuiește varianta veche (09.12.2026) bazată pe GitHub Actions
+// repository_dispatch, care nu rula (GITHUB_TOKEN / minute Actions) și care
+// oricum nu vedea respingerile (iapp.ro răspunde HTTP 200 + status ERROR).
 // ==================================================================
 
 import { NextRequest, NextResponse } from 'next/server';
 import { BigQuery } from '@google-cloud/bigquery';
 import crypto from 'crypto';
+import { emitFacturaIapp, iappStareSql, IAPP_SYNC_NUMERE_SQL, nrNormSql } from '@/lib/iapp-emit';
+import { sendEmail } from '@/lib/notifications/send-email';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT_ID || 'hale-mode-464009-i6';
 const DATASET = 'PanouControlUnitar';
-const MAX_RETRIES = 3;
 
-// Intervale de retry (în secunde): 60s, 120s, 300s
-const RETRY_INTERVALS = [60, 120, 300];
+// Așteptare după al N-lea eșec înainte de următoarea încercare (minute)
+const RETRY_DELAYS_MIN = [5, 15, 30, 60, 180];
+// După atâtea eșecuri renunțăm și notificăm adminii
+const MAX_ESECURI = RETRY_DELAYS_MIN.length + 1;
+// Reîncercăm doar facturi a căror primă eroare e mai nouă de atât
+const WINDOW_DAYS = 30;
+// Câte facturi procesăm maxim într-o rulare
+const MAX_PER_RUN = 10;
 
 const bigquery = new BigQuery({
   projectId: PROJECT_ID,
@@ -26,134 +48,174 @@ const bigquery = new BigQuery({
   },
 });
 
-// Funcții de criptare/decriptare (reutilizate din emit-invoice)
-function decryptValue(encryptedValue: string): string {
-  const key = process.env.IAPP_ENCRYPTION_KEY || process.env.ANAF_TOKEN_ENCRYPTION_KEY;
-  if (!key || key.length !== 64) {
-    throw new Error('Invalid encryption key');
-  }
+function isAuthorized(request: NextRequest): boolean {
+  const cronSecret = process.env.CRON_SECRET;
+  return !!cronSecret && request.headers.get('Authorization') === `Bearer ${cronSecret}`;
+}
 
-  const parts = encryptedValue.split(':');
-  const iv = Buffer.from(parts[0], 'hex');
-  const encryptedData = Buffer.from(parts[1], 'hex');
-  const keyBuffer = Buffer.from(key, 'hex');
-  const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuffer, iv);
-  const decrypted = Buffer.concat([decipher.update(encryptedData), decipher.final()]);
-  return decrypted.toString('utf8');
+function tsValue(v: any): string | null {
+  if (!v) return null;
+  return typeof v === 'string' ? v : (v.value ?? String(v));
+}
+
+function numarComplet(row: any): string {
+  return row.serie ? `${row.serie}-${row.numar}` : String(row.numar || row.factura_id);
 }
 
 // ==================================================================
-// POST: Procesează retry-uri pentru o factură specifică (on-demand)
+// GET: rulare cron
 // ==================================================================
-export async function POST(request: NextRequest) {
+export async function GET(request: NextRequest) {
+  if (!isAuthorized(request)) {
+    console.error('❌ [iapp-retry] Unauthorized request');
+    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const started = Date.now();
+  const url = new URL(request.url);
+  const baseUrl = url.origin;
+  // ?dry=1 → doar listează ce ar face, fără să trimită nimic
+  const dryRun = url.searchParams.get('dry') === '1';
+
   try {
-    console.log('🔄 [iapp-retry] ========== START RETRY PROCESSING ==========');
-
-    // Verifică autorizare
-    const authHeader = request.headers.get('Authorization');
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
-      console.error('❌ [iapp-retry] Unauthorized request');
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const body = await request.json();
-    const { factura_id } = body;
-
-    if (!factura_id) {
-      return NextResponse.json({
-        success: false,
-        error: 'Missing factura_id'
-      }, { status: 400 });
-    }
-
-    console.log('🔄 [iapp-retry] Processing factura_id:', factura_id);
-
-    // Găsește ultima încercare eșuată pentru această factură
-    const failedQuery = `
-      SELECT * FROM \`${PROJECT_ID}.${DATASET}.IappFacturiEmise_v2\`
-      WHERE factura_id = @factura_id
-        AND status = 'error'
-      ORDER BY data_transmitere DESC
-      LIMIT 1
+    const query = `
+      WITH stare AS (${iappStareSql(WINDOW_DAYS + 15)}),
+      sync_anaf AS (${IAPP_SYNC_NUMERE_SQL})
+      SELECT
+        s.factura_id, s.esecuri, s.prima_eroare, s.ultima_incercare, s.ultima_eroare, s.tip_factura, s.ultimul_rezultat,
+        fg.serie, fg.numar, fg.client_nume, fg.client_cui, fg.total, fg.data_factura
+      FROM stare s
+      JOIN \`${PROJECT_ID}.${DATASET}.FacturiGenerate_v2\` fg ON fg.id = s.factura_id
+      WHERE NOT s.are_succes
+        AND NOT s.renuntat
+        AND s.esecuri > 0
+        AND s.tip_factura = 'fiscala'
+        AND fg.stornata_de_factura_id IS NULL
+        AND s.prima_eroare >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${WINDOW_DAYS} DAY)
+        -- Siguranță anti-duplicat: dacă factura apare deja în lista e-Factura
+        -- sincronizată din iapp.ro, înseamnă că a fost emisă (ex. manual din iapp)
+        AND NOT EXISTS (SELECT 1 FROM sync_anaf sa WHERE fg.numar IS NOT NULL AND sa.nr_norm = ${nrNormSql('fg')})
+      ORDER BY s.prima_eroare
     `;
 
-    const [failedRows] = await bigquery.query({
-      query: failedQuery,
-      params: { factura_id },
-      location: 'EU'
-    });
+    const [rows] = await bigquery.query({ query, location: 'EU' });
+    const now = Date.now();
 
-    if (failedRows.length === 0) {
-      console.log('✅ [iapp-retry] No failed invoice found (may have succeeded)');
+    const stats = { candidate: rows.length, reincercate: 0, reusite: 0, esuate: 0, abandonate: 0, in_asteptare: 0 };
+    const detalii: any[] = [];
+    let procesate = 0;
+
+    if (dryRun) {
       return NextResponse.json({
         success: true,
-        message: 'No failed invoice found for retry',
-        factura_id
+        dry_run: true,
+        candidate: rows.map((r: any) => ({
+          factura: numarComplet(r),
+          factura_id: r.factura_id,
+          client: r.client_nume,
+          esecuri: Number(r.esecuri) || 0,
+          ultima_incercare: tsValue(r.ultima_incercare),
+          ultima_eroare: r.ultima_eroare,
+          tip: r.ultimul_rezultat,
+          actiune: r.ultimul_rezultat === 'definitiva'
+            ? 'notificare admini (eroare de date, nu se reîncearcă)'
+            : (Number(r.esecuri) || 0) >= MAX_ESECURI ? 'abandonare + notificare' : 'retrimitere (când expiră backoff-ul)'
+        }))
       });
     }
 
-    const failedRecord = failedRows[0];
-    const currentRetryCount = failedRecord.retry_count || 1;
+    for (const row of rows) {
+      const esecuri = Number(row.esecuri) || 0;
+      const nr = numarComplet(row);
 
-    // Verifică dacă am depășit numărul maxim de retry-uri
-    if (currentRetryCount >= MAX_RETRIES) {
-      console.log(`⚠️ [iapp-retry] Max retries (${MAX_RETRIES}) reached for factura ${factura_id}`);
-
-      // Trimite notificare admin
-      await sendAdminNotification(factura_id, failedRecord);
-
-      return NextResponse.json({
-        success: false,
-        message: `Max retries (${MAX_RETRIES}) reached`,
-        factura_id,
-        retry_count: currentRetryCount
-      });
-    }
-
-    // Reîncearcă trimiterea
-    console.log(`🔄 [iapp-retry] Attempt ${currentRetryCount + 1}/${MAX_RETRIES} for factura ${factura_id}`);
-
-    const retryResult = await retryInvoiceEmission(factura_id, failedRecord, currentRetryCount);
-
-    if (retryResult.success) {
-      console.log('✅ [iapp-retry] Retry successful!');
-      return NextResponse.json({
-        success: true,
-        message: 'Retry successful',
-        factura_id,
-        retry_count: currentRetryCount + 1,
-        iapp_id_factura: retryResult.iapp_id_factura
-      });
-    } else {
-      // Calculează următorul interval de retry
-      const nextRetryCount = currentRetryCount + 1;
-      const nextInterval = RETRY_INTERVALS[Math.min(nextRetryCount - 1, RETRY_INTERVALS.length - 1)];
-      const nextRetryAt = new Date(Date.now() + nextInterval * 1000);
-
-      // Update înregistrarea cu noul retry_count și next_retry_at
-      await updateRetryInfo(failedRecord.id, nextRetryCount, nextRetryAt, retryResult.error);
-
-      // Dacă nu am atins limita, declanșăm următorul retry
-      if (nextRetryCount < MAX_RETRIES) {
-        console.log(`⏳ [iapp-retry] Scheduling next retry in ${nextInterval}s`);
-        await triggerNextRetry(factura_id, nextInterval * 1000);
-      } else {
-        // Am atins limita - trimite notificare admin
-        console.log(`❌ [iapp-retry] All retries exhausted for factura ${factura_id}`);
-        await sendAdminNotification(factura_id, { ...failedRecord, retry_count: nextRetryCount });
+      // Eroare de date (status ERROR) sau prea multe eșecuri → nu mai reîncercăm,
+      // anunțăm adminii (o singură dată - marcajul 'renuntat' oprește repetarea)
+      if (row.ultimul_rezultat === 'definitiva' || esecuri >= MAX_ESECURI) {
+        const motiv = row.ultimul_rezultat === 'definitiva' ? 'definitiva' : 'epuizat';
+        await markAbandoned(row);
+        await notifyAdmins(baseUrl, row, esecuri, motiv);
+        stats.abandonate++;
+        detalii.push({ factura: nr, actiune: 'abandonata', motiv, esecuri, eroare: row.ultima_eroare });
+        continue;
       }
 
-      return NextResponse.json({
-        success: false,
-        message: 'Retry failed',
-        factura_id,
-        retry_count: nextRetryCount,
-        next_retry_at: nextRetryCount < MAX_RETRIES ? nextRetryAt.toISOString() : null,
-        error: retryResult.error
-      });
+      const lastAttempt = new Date(tsValue(row.ultima_incercare) || 0).getTime();
+      const delayMin = RETRY_DELAYS_MIN[Math.min(esecuri, RETRY_DELAYS_MIN.length) - 1];
+      if (now - lastAttempt < delayMin * 60 * 1000) {
+        stats.in_asteptare++;
+        continue;
+      }
+
+      if (procesate >= MAX_PER_RUN || Date.now() - started > 240_000) {
+        stats.in_asteptare++;
+        continue;
+      }
+      procesate++;
+      stats.reincercate++;
+
+      try {
+        const result = await emitFacturaIapp({
+          factura_id: row.factura_id,
+          tip_factura: 'fiscala',
+          creat_de: 'retry-cron',
+          attempt: esecuri + 1
+        });
+
+        if (result.success) {
+          stats.reusite++;
+          detalii.push({ factura: nr, actiune: 'retrimisa_ok', incercarea: esecuri + 1 });
+        } else {
+          stats.esuate++;
+          detalii.push({ factura: nr, actiune: 'retrimisa_esec', incercarea: esecuri + 1, eroare: result.error });
+          // Eroare de date sau ultima încercare permisă → renunțăm acum, nu la rularea următoare
+          const definitiva = result.parsed?.tip_eroare === 'definitiva';
+          if (result.parsed && (definitiva || esecuri + 1 >= MAX_ESECURI)) {
+            await markAbandoned({ ...row, ultima_eroare: result.error });
+            await notifyAdmins(baseUrl, { ...row, ultima_eroare: result.error }, esecuri + 1, definitiva ? 'definitiva' : 'epuizat');
+            stats.abandonate++;
+          }
+        }
+      } catch (err) {
+        stats.esuate++;
+        console.error(`❌ [iapp-retry] Eroare la retrimitere ${nr}:`, err);
+        detalii.push({ factura: nr, actiune: 'exceptie', eroare: err instanceof Error ? err.message : String(err) });
+      }
     }
+
+    console.log('✅ [iapp-retry] Cron terminat:', JSON.stringify(stats));
+    return NextResponse.json({ success: true, stats, detalii, durata_ms: Date.now() - started });
+
+  } catch (error) {
+    console.error('❌ [iapp-retry] Cron error:', error);
+    return NextResponse.json({
+      success: false,
+      error: 'Retry cron failed',
+      details: error instanceof Error ? error.message : 'Unknown error'
+    }, { status: 500 });
+  }
+}
+
+// ==================================================================
+// POST: retrimite imediat o factură (manual)
+// ==================================================================
+export async function POST(request: NextRequest) {
+  if (!isAuthorized(request)) {
+    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  try {
+    const { factura_id } = await request.json();
+    if (!factura_id) {
+      return NextResponse.json({ success: false, error: 'Missing factura_id' }, { status: 400 });
+    }
+
+    const result = await emitFacturaIapp({ factura_id, tip_factura: 'fiscala', creat_de: 'retry-manual' });
+    return NextResponse.json({
+      success: result.success,
+      factura_id,
+      error: result.error,
+      iapp_id_factura: result.parsed?.id_factura || null
+    }, { status: result.success ? 200 : result.httpStatus });
 
   } catch (error) {
     console.error('❌ [iapp-retry] Error:', error);
@@ -166,373 +228,109 @@ export async function POST(request: NextRequest) {
 }
 
 // ==================================================================
-// GET: Verifică status retry-uri pentru o factură
+// HELPER: marchează în log că retry-ul automat a renunțat
+// (INSERT, nu UPDATE, ca să evităm problemele cu streaming buffer)
 // ==================================================================
-export async function GET(request: NextRequest) {
+async function markAbandoned(row: any): Promise<void> {
+  const now = new Date().toISOString();
   try {
-    // Verifică autorizare
-    const authHeader = request.headers.get('Authorization');
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const { searchParams } = new URL(request.url);
-    const factura_id = searchParams.get('factura_id');
-
-    if (!factura_id) {
-      return NextResponse.json({
-        success: false,
-        error: 'Missing factura_id parameter'
-      }, { status: 400 });
-    }
-
-    const query = `
-      SELECT id, factura_id, status, retry_count, next_retry_at,
-             efactura_mesaj_eroare, data_transmitere
-      FROM \`${PROJECT_ID}.${DATASET}.IappFacturiEmise_v2\`
-      WHERE factura_id = @factura_id
-      ORDER BY data_transmitere DESC
-      LIMIT 5
-    `;
-
-    const [rows] = await bigquery.query({
-      query,
-      params: { factura_id },
-      location: 'EU'
-    });
-
-    return NextResponse.json({
-      success: true,
-      factura_id,
-      attempts: rows,
-      total_attempts: rows.length
-    });
-
-  } catch (error) {
-    console.error('❌ [iapp-retry] Error getting retry status:', error);
-    return NextResponse.json({
-      success: false,
-      error: 'Failed to get retry status',
-      details: error instanceof Error ? error.message : 'Unknown error'
-    }, { status: 500 });
-  }
-}
-
-// ==================================================================
-// HELPER: Reîncearcă trimiterea facturii la iapp.ro
-// ==================================================================
-async function retryInvoiceEmission(
-  factura_id: string,
-  failedRecord: any,
-  currentRetryCount: number
-): Promise<{ success: boolean; iapp_id_factura?: string; error?: string }> {
-  try {
-    // Reconstituie payload-ul din request_json salvat
-    let originalPayload: any;
-    try {
-      originalPayload = typeof failedRecord.request_json === 'string'
-        ? JSON.parse(failedRecord.request_json)
-        : failedRecord.request_json;
-    } catch {
-      console.error('❌ [iapp-retry] Failed to parse original request_json');
-      return { success: false, error: 'Failed to parse original request' };
-    }
-
-    // Citește configurarea iapp.ro
-    const configQuery = `
-      SELECT cod_firma, parola_api, email_responsabil
-      FROM \`${PROJECT_ID}.${DATASET}.IappConfig_v2\`
-      WHERE activ = TRUE
-      ORDER BY data_creare DESC
-      LIMIT 1
-    `;
-
-    const [configRows] = await bigquery.query({ query: configQuery, location: 'EU' });
-
-    if (configRows.length === 0) {
-      return { success: false, error: 'iapp.ro configuration not found' };
-    }
-
-    const config = configRows[0];
-    const codFirma = decryptValue(config.cod_firma);
-    const parolaApi = decryptValue(config.parola_api);
-
-    // Determină API endpoint (v1 sau v2)
-    const isPersoanaFizica = originalPayload.client?.cnp || originalPayload.client?.tip === 'pf';
-    const apiUrl = isPersoanaFizica
-      ? 'https://api.my.iapp.ro/emite/factura'
-      : 'https://api.my.iapp.ro/emite/factura-v2';
-
-    const authHeader = Buffer.from(`${codFirma}:${parolaApi}`).toString('base64');
-
-    console.log(`📡 [iapp-retry] Retrying to ${apiUrl}`);
-
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Basic ${authHeader}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify(originalPayload)
-    });
-
-    const responseText = await response.text();
-    let responseData: any;
-
-    try {
-      responseData = JSON.parse(responseText);
-    } catch {
-      responseData = { raw: responseText };
-    }
-
-    console.log(`📥 [iapp-retry] Response status: ${response.status}`);
-    console.log(`📥 [iapp-retry] Response:`, JSON.stringify(responseData, null, 2));
-
-    // Salvează încercarea în log
-    const now = new Date().toISOString();
-    const retryHistoryEntry = {
-      attempt: currentRetryCount + 1,
-      timestamp: now,
-      status: response.ok ? 'success' : 'error',
-      response_status: response.status,
-      error_message: responseData.error || responseData.message || null
-    };
-
-    const logRecord = [{
+    await bigquery.dataset(DATASET).table('IappFacturiEmise_v2').insert([{
       id: crypto.randomUUID(),
-      factura_id,
-      iapp_id_factura: responseData.id_factura || null,
-      iapp_serie: responseData.serie || failedRecord.iapp_serie,
-      iapp_numar: responseData.numar || null,
-      tip_factura: failedRecord.tip_factura,
-      client_cif: failedRecord.client_cif,
-      client_nume: failedRecord.client_nume,
-      valoare_totala: failedRecord.valoare_totala,
-      moneda: failedRecord.moneda,
-      status: response.ok ? 'trimisa' : 'error',
-      efactura_upload_index: responseData.efactura_upload_index || null,
-      efactura_status: responseData.efactura_status || null,
-      efactura_mesaj_eroare: responseData.error || responseData.message || null,
-      request_json: JSON.stringify(originalPayload),
-      response_json: JSON.stringify(responseData),
-      data_emitere: failedRecord.data_emitere,
+      factura_id: row.factura_id,
+      tip_factura: 'fiscala',
+      client_cif: row.client_cui || 'N/A',
+      client_nume: row.client_nume || 'N/A',
+      valoare_totala: Number(row.total || 0),
+      status: 'renuntat',
+      efactura_mesaj_eroare: row.ultima_eroare || null,
+      data_emitere: tsValue(row.data_factura) || now.split('T')[0],
       data_transmitere: now,
       data_actualizare: now,
-      creat_de: 'retry-system',
-      retry_count: currentRetryCount + 1,
-      retry_history: JSON.stringify([retryHistoryEntry])
-    }];
-
-    await bigquery.dataset(DATASET).table('IappFacturiEmise_v2').insert(logRecord);
-
-    if (response.ok && responseData.id_factura) {
-      // Update FacturiGenerate_v2 cu succes
-      const updateQuery = `
-        UPDATE \`${PROJECT_ID}.${DATASET}.FacturiGenerate_v2\`
-        SET efactura_status = 'trimisa_iapp',
-            anaf_upload_id = @iapp_id,
-            data_actualizare = CURRENT_TIMESTAMP()
-        WHERE id = @factura_id
-      `;
-
-      await bigquery.query({
-        query: updateQuery,
-        params: {
-          factura_id,
-          iapp_id: String(responseData.id_factura)
-        },
-        location: 'EU'
-      });
-
-      return {
-        success: true,
-        iapp_id_factura: responseData.id_factura
-      };
-    }
-
-    return {
-      success: false,
-      error: responseData.error || responseData.message || `HTTP ${response.status}`
-    };
-
-  } catch (error) {
-    console.error('❌ [iapp-retry] Error in retryInvoiceEmission:', error);
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Unknown error'
-    };
+      creat_de: 'retry-cron'
+    }]);
+  } catch (error: any) {
+    console.error('❌ [iapp-retry] Nu s-a putut marca factura ca abandonată:', JSON.stringify(error?.errors || error?.message || error));
   }
 }
 
 // ==================================================================
-// HELPER: Update retry info în înregistrarea eșuată
+// HELPER: notifică adminii (clopoțel + email)
 // ==================================================================
-async function updateRetryInfo(
-  recordId: string,
-  retryCount: number,
-  nextRetryAt: Date,
-  errorMessage?: string
+async function notifyAdmins(
+  baseUrl: string,
+  row: any,
+  esecuri: number,
+  motiv: 'definitiva' | 'epuizat'
 ): Promise<void> {
+  const nr = numarComplet(row);
+  const explicatie = motiv === 'definitiva'
+    ? 'iapp.ro a refuzat factura din cauza datelor (reîncercarea automată nu ajută). Corectați datele și retrimiteți.'
+    : `iapp.ro a refuzat factura de ${esecuri} ori la rând, inclusiv la reîncercările automate.`;
   try {
-    const updateQuery = `
-      UPDATE \`${PROJECT_ID}.${DATASET}.IappFacturiEmise_v2\`
-      SET retry_count = @retry_count,
-          next_retry_at = @next_retry_at,
-          efactura_mesaj_eroare = COALESCE(@error_message, efactura_mesaj_eroare),
-          data_actualizare = CURRENT_TIMESTAMP()
-      WHERE id = @record_id
-    `;
-
-    await bigquery.query({
-      query: updateQuery,
-      params: {
-        record_id: recordId,
-        retry_count: retryCount,
-        next_retry_at: nextRetryAt.toISOString(),
-        error_message: errorMessage || null
-      },
+    const [admins] = await bigquery.query({
+      query: `
+        SELECT uid, COALESCE(email_comunicare, email) AS email
+        FROM \`${PROJECT_ID}.${DATASET}.Utilizatori_v2\`
+        WHERE rol = 'admin' AND activ = TRUE
+      `,
       location: 'EU'
     });
+    if (admins.length === 0) return;
 
-    console.log(`✅ [iapp-retry] Updated retry info: count=${retryCount}, next_at=${nextRetryAt.toISOString()}`);
+    const linkRelativ = `/admin/rapoarte/facturi?search=${encodeURIComponent(nr)}`;
+    const context = {
+      factura_id: row.factura_id,
+      numar_factura: nr,
+      client_nume: row.client_nume,
+      client_cui: row.client_cui,
+      retry_count: esecuri,
+      ultima_eroare: `${row.ultima_eroare || 'Necunoscută'} — ${explicatie}`,
+      link_detalii: linkRelativ,
+      link_actiune: `${baseUrl}${linkRelativ}`
+    };
 
-  } catch (error) {
-    console.error('❌ [iapp-retry] Error updating retry info:', error);
-  }
-}
-
-// ==================================================================
-// HELPER: Declanșează următorul retry prin GitHub Actions
-// ==================================================================
-async function triggerNextRetry(factura_id: string, delayMs: number): Promise<void> {
-  const githubToken = process.env.GITHUB_TOKEN;
-  const repoOwner = process.env.GITHUB_REPO_OWNER || 'teodordamian2025';
-  const repoName = process.env.GITHUB_REPO_NAME || 'unitar-admin';
-
-  if (!githubToken) {
-    console.warn('⚠️ [iapp-retry] GITHUB_TOKEN not configured, cannot trigger next retry');
-    return;
-  }
-
-  try {
-    // Delay-ul se face în GitHub Actions workflow
-    const response = await fetch(
-      `https://api.github.com/repos/${repoOwner}/${repoName}/dispatches`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${githubToken}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          event_type: 'iapp-retry-invoice',
-          client_payload: {
-            factura_id,
-            delay_seconds: Math.floor(delayMs / 1000)
-          }
-        })
-      }
-    );
-
-    if (response.ok || response.status === 204) {
-      console.log(`✅ [iapp-retry] GitHub workflow triggered for factura ${factura_id} with delay ${delayMs}ms`);
-    } else {
-      console.error(`❌ [iapp-retry] Failed to trigger GitHub workflow: ${response.status}`);
-    }
-
-  } catch (error) {
-    console.error('❌ [iapp-retry] Error triggering GitHub workflow:', error);
-  }
-}
-
-// ==================================================================
-// HELPER: Trimite notificare admin când toate retry-urile eșuează
-// ==================================================================
-async function sendAdminNotification(factura_id: string, failedRecord: any): Promise<void> {
-  try {
-    console.log(`📧 [iapp-retry] Sending admin notification for failed invoice ${factura_id}`);
-
-    // Găsește factura pentru detalii
-    const facturaQuery = `
-      SELECT serie, numar, client_nume, client_cui, total
-      FROM \`${PROJECT_ID}.${DATASET}.FacturiGenerate_v2\`
-      WHERE id = @factura_id
-    `;
-
-    const [facturaRows] = await bigquery.query({
-      query: facturaQuery,
-      params: { factura_id },
-      location: 'EU'
-    });
-
-    const factura = facturaRows[0] || {};
-    const numarComplet = factura.serie ? `${factura.serie}-${factura.numar}` : factura.numar || factura_id;
-
-    // Găsește adminii
-    const adminQuery = `
-      SELECT uid, COALESCE(email_comunicare, email) as email, nume FROM \`${PROJECT_ID}.${DATASET}.Utilizatori_v2\`
-      WHERE rol = 'admin' AND activ = TRUE
-    `;
-
-    const [adminRows] = await bigquery.query({ query: adminQuery, location: 'EU' });
-
-    // Creează notificări pentru fiecare admin
-    const now = new Date();
-    const notifications = adminRows.map((admin: any) => ({
-      id: crypto.randomUUID(),
-      tip_notificare: 'factura_iapp_esuat',
-      user_id: admin.uid,
-      factura_id,
-      continut_json: JSON.stringify({
-        numar_factura: numarComplet,
-        client_nume: factura.client_nume || failedRecord.client_nume,
-        client_cui: factura.client_cui || failedRecord.client_cif,
-        valoare: factura.total || failedRecord.valoare_totala,
-        retry_count: failedRecord.retry_count || MAX_RETRIES,
-        ultima_eroare: failedRecord.efactura_mesaj_eroare,
-        data_prima_incercare: failedRecord.data_transmitere
-      }),
-      titlu: `Factură ${numarComplet} - Trimitere iapp.ro eșuată definitiv`,
-      mesaj: `Factura ${numarComplet} pentru ${factura.client_nume || failedRecord.client_nume} nu a putut fi trimisă la iapp.ro după ${MAX_RETRIES} încercări. Ultima eroare: ${failedRecord.efactura_mesaj_eroare || 'Necunoscută'}`,
-      link_actiune: `/admin/rapoarte/proiecte?tab=facturi&search=${numarComplet}`,
-      citita: false,
-      trimis_email: false,
-      data_creare: now.toISOString().split('T')[0],
-      prioritate: 'high'
-    }));
-
-    if (notifications.length > 0) {
-      await bigquery.dataset(DATASET).table('Notificari_v2').insert(notifications);
-      console.log(`✅ [iapp-retry] Sent ${notifications.length} admin notifications`);
-    }
-
-    // Trimite și email prin sistemul de notificări
+    // 1. Sistemul de notificări (respectă setările din /admin/setari/notificari)
+    let trimis = false;
     try {
-      const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://admin.unitarproiect.eu';
-      await fetch(`${baseUrl}/api/notifications/send`, {
+      const res = await fetch(`${baseUrl}/api/notifications/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tip_notificare: 'factura_iapp_esuat',
-          user_ids: adminRows.map((a: any) => a.uid),
-          context: {
-            factura_id,
-            numar_factura: numarComplet,
-            client_nume: factura.client_nume || failedRecord.client_nume,
-            retry_count: failedRecord.retry_count || MAX_RETRIES,
-            ultima_eroare: failedRecord.efactura_mesaj_eroare
-          }
+          user_id: admins.map((a: any) => a.uid),
+          context,
+          prioritate: 'critical',
+          force_email: true
         })
       });
-    } catch (emailError) {
-      console.error('⚠️ [iapp-retry] Failed to send email notification:', emailError);
+      trimis = res.ok;
+      if (!res.ok) {
+        console.warn(`⚠️ [iapp-retry] /api/notifications/send a răspuns ${res.status}: ${await res.text()}`);
+      }
+    } catch (err) {
+      console.warn('⚠️ [iapp-retry] /api/notifications/send indisponibil:', err);
     }
 
+    // 2. Fallback: email direct (ex. dacă tipul factura_iapp_esuat nu e configurat în BigQuery)
+    if (!trimis) {
+      const emails = admins.map((a: any) => a.email).filter(Boolean);
+      if (emails.length > 0) {
+        await sendEmail({
+          to: emails,
+          subject: `⚠️ Factura ${nr} NU a fost trimisă la e-Factura (iapp.ro)`,
+          text:
+            `Factura ${nr} pentru ${row.client_nume || '-'} (${row.client_cui || '-'}) NU a fost transmisă la e-Factura.\n\n` +
+            `Eroare iapp.ro: ${context.ultima_eroare}\n\n` +
+            `Retrimite manual din aplicație: ${context.link_actiune}`,
+          html:
+            `<p>Factura <strong>${nr}</strong> pentru <strong>${row.client_nume || '-'}</strong> (${row.client_cui || '-'}) ` +
+            `<strong>nu a fost transmisă la e-Factura</strong>.</p>` +
+            `<p><strong>Eroare iapp.ro:</strong> ${String(context.ultima_eroare).replace(/</g, '&lt;')}</p>` +
+            `<p><a href="${context.link_actiune}">Deschide factura și retrimite manual</a></p>`
+        });
+      }
+    }
   } catch (error) {
-    console.error('❌ [iapp-retry] Error sending admin notification:', error);
+    console.error('❌ [iapp-retry] Eroare la notificarea adminilor:', error);
   }
 }

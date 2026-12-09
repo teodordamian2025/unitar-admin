@@ -9,6 +9,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { BigQuery } from '@google-cloud/bigquery';
+import { iappStareSql, IAPP_SYNC_NUMERE_SQL, nrNormSql } from '@/lib/iapp-emit';
 
 const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT_ID || 'hale-mode-464009-i6';
 const DATASET = 'PanouControlUnitar';
@@ -83,6 +84,9 @@ export async function GET(request: NextRequest) {
         )
         GROUP BY factura_id
       ),
+      -- ✅ 09.12.2026: Starea trimiterii la iapp.ro (e-Factura) din log-ul IappFacturiEmise_v2
+      iapp_stare AS (${iappStareSql()}),
+      iapp_sync_anaf AS (${IAPP_SYNC_NUMERE_SQL}),
       facturi_filtrate AS (
         SELECT
           fg.id,
@@ -126,6 +130,21 @@ export async function GET(request: NextRequest) {
           fg.efactura_enabled,
           fg.efactura_status,
           fg.anaf_upload_id,
+
+          -- ✅ 09.12.2026: Stare iapp.ro:
+          --   'trimisa'  - emisă (sau găsită în sincronizarea e-Factura din iapp)
+          --   'error'    - respingere temporară, cron-ul reîncearcă automat
+          --   'respinsa' - eroare de date, trebuie corectat + retrimis manual
+          --   'renuntat' - reîncercarea automată a renunțat (admini notificați)
+          CASE
+            WHEN ia.are_succes OR isa.nr_norm IS NOT NULL THEN 'trimisa'
+            WHEN ia.renuntat THEN 'renuntat'
+            WHEN ia.ultimul_rezultat = 'definitiva' THEN 'respinsa'
+            WHEN ia.esecuri > 0 THEN 'error'
+            ELSE NULL
+          END as iapp_status,
+          IF(ia.are_succes OR isa.nr_norm IS NOT NULL, NULL, ia.ultima_eroare) as iapp_eroare,
+          ia.esecuri as iapp_incercari_esuate,
 
           -- ✅ Mock mode indicator
           CASE
@@ -175,6 +194,10 @@ export async function GET(request: NextRequest) {
           ON ef.subproiect_id = s.ID_Subproiect AND s.activ = true
         LEFT JOIN incasari_facturi inc
           ON fg.id = inc.factura_id
+        LEFT JOIN iapp_stare ia
+          ON fg.id = ia.factura_id
+        LEFT JOIN iapp_sync_anaf isa
+          ON ia.factura_id IS NOT NULL AND fg.numar IS NOT NULL AND isa.nr_norm = ${nrNormSql('fg')}
         WHERE 1=1
     `;
 
