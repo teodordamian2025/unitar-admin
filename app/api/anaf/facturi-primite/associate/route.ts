@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
       const targetDetails = JSON.stringify({
         serie_numar: factura.serie_numar,
         furnizor: factura.nume_emitent
-      }).replace(/'/g, "''");
+      }).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
       await bigquery.query(`
         INSERT INTO \`${PROJECT_ID}.${DATASET}.TranzactiiMatching_v2\`

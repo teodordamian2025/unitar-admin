@@ -36,7 +36,7 @@ const bigquery = new BigQuery({
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')
-    .replace(/'/g, "''")
+    .replace(/'/g, "\\'")
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r')
     .replace(/\t/g, '\\t');

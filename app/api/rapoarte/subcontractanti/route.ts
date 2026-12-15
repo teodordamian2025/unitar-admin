@@ -30,7 +30,7 @@ const TABLE_NAME = `\`${PROJECT_ID}.${DATASET}.${table}\``;
 
 // Helper function pentru escape SQL
 const escapeString = (value: string): string => {
-  return value.replace(/'/g, "''");
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 };
 
 // Helper function pentru formatare DATE pentru BigQuery

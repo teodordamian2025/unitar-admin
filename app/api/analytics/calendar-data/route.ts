@@ -29,7 +29,7 @@ console.log(`📊 Using tables: Sarcini${tableSuffix}, Proiecte${tableSuffix}, S
 // interpretat de GoogleSQL ca secvență de escape → "Illegal escape sequence: \R". Escapăm \ -> \\ și ' -> ''.
 const escapeSqlString = (value: any): string => {
   if (value === null || value === undefined) return '';
-  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "''");
+  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 };
 
 const bigquery = new BigQuery({

@@ -285,7 +285,7 @@ async function getFacturiCandidate(): Promise<FacturaCandidat[]> {
 function sanitizeSQL(value: string | null | undefined): string {
   if (value === null || value === undefined) return 'NULL';
   // Escapează ghilimele simple pentru SQL
-  const sanitized = String(value).replace(/'/g, "''");
+  const sanitized = String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   return `'${sanitized}'`;
 }
 
@@ -325,7 +325,7 @@ async function savePropuneri(propuneri: any[]): Promise<void> {
       ${p.diferenta_procent || 0},
       ${sanitizeSQL(p.matching_algorithm)},
       ${sanitizeSQL(p.referinta_gasita)},
-      ${p.matching_details ? `JSON '${p.matching_details.replace(/'/g, "''")}'` : 'NULL'},
+      ${p.matching_details ? `JSON '${p.matching_details.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'` : 'NULL'},
       ${sanitizeSQL(p.status)},
       ${sanitizeSQL(p.motiv_respingere)},
       ${sanitizeSQL(p.factura_serie)},

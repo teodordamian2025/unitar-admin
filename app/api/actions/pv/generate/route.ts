@@ -43,7 +43,7 @@ function escapeXml(str: string): string {
 // Fără escapare, "\R" produce "Illegal escape sequence: \R". Escapăm \ -> \\ și ' -> ''.
 function escapeSqlString(value: any): string {
   if (value === null || value === undefined) return '';
-  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "''");
+  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
 // Sanitizare valoare pentru HTTP header (ByteString / Latin-1, valori 0-255).
@@ -965,14 +965,14 @@ async function salveazaPVInBigQuery(pvInfo: any): Promise<string> {
         '${escapeSqlString(pvInfo.proiectId)}',
         ${pvInfo.subproiecteIds.length > 0 ? `PARSE_JSON('${escapeSqlString(JSON.stringify(pvInfo.subproiecteIds))}')` : 'NULL'},
         ${pvInfo.proiect.client_id ? `'${escapeSqlString(pvInfo.proiect.client_id)}'` : 'NULL'},
-        '${(pvInfo.proiect.client_nume || 'Client necunoscut').replace(/'/g, "''")}',
-        '${pvInfo.denumirePV.replace(/'/g, "''")}',
+        '${(pvInfo.proiect.client_nume || 'Client necunoscut').replace(/\\/g, '\\\\').replace(/'/g, "\\'")}',
+        '${pvInfo.denumirePV.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}',
         ${dataPredare},
         'Predat',
         NULL,
         NULL,
         NULL,
-        ${pvInfo.observatii ? `'${pvInfo.observatii.replace(/'/g, "''")}'` : 'NULL'},
+        ${pvInfo.observatii ? `'${pvInfo.observatii.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'` : 'NULL'},
         true,
         1,
         CURRENT_TIMESTAMP(),

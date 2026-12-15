@@ -28,7 +28,7 @@ const bigquery = new BigQuery({
 const STATUSURI_VALIDE = ['Draft', 'Trimisa', 'Acceptata', 'Refuzata', 'Expirata', 'Negociere', 'Anulata'];
 
 const escapeString = (value: string): string => {
-  return value.replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r');
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r');
 };
 
 const escapeValue = (val: string | null | undefined): string => {

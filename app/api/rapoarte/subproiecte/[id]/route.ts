@@ -32,7 +32,7 @@ const bigquery = new BigQuery({
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first (ID-uri pot conține '\', ex: ID_Proiect "...expertiza\Rezistenta")
-    .replace(/'/g, "''");
+    .replace(/'/g, "\\'");
 };
 
 // NOU: Funcție pentru recalculare progres proiect din subproiecte (04.10.2025)

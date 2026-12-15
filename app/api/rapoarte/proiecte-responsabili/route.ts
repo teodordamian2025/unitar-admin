@@ -32,7 +32,7 @@ const bigquery = new BigQuery({
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first (proiect_id poate conține '\', ex: "...expertiza\Rezistenta")
-    .replace(/'/g, "''");
+    .replace(/'/g, "\\'");
 };
 
 export async function GET(request: NextRequest) {

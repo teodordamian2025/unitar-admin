@@ -37,7 +37,7 @@ const bigquery = new BigQuery({
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first (ID-uri pot conține '\', ex: proiect_id "...expertiza\Rezistenta")
-    .replace(/'/g, "''");
+    .replace(/'/g, "\\'");
 };
 
 const formatDateLiteral = (dateString: string | null): string => {
@@ -268,7 +268,7 @@ export async function POST(request: NextRequest) {
         '${escapeString(serie_pv)}',
         '${escapeString(tip_document)}',
         '${escapeString(proiect_id)}',
-        ${subproiecte_ids.length > 0 ? `PARSE_JSON('${JSON.stringify(subproiecte_ids).replace(/'/g, "''")}')` : 'NULL'},
+        ${subproiecte_ids.length > 0 ? `PARSE_JSON('${JSON.stringify(subproiecte_ids).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}')` : 'NULL'},
         ${client_id ? `'${escapeString(client_id)}'` : 'NULL'},
         '${escapeString(client_nume)}',
         '${escapeString(denumire_pv)}',
@@ -353,7 +353,7 @@ export async function PUT(request: NextRequest) {
           updateFields.push(`${key} = ${formattedDate}`);
         } else if (key === 'subproiecte_ids' && Array.isArray(value)) {
           if (value.length > 0) {
-            updateFields.push(`${key} = PARSE_JSON('${JSON.stringify(value).replace(/'/g, "''")}')`);
+            updateFields.push(`${key} = PARSE_JSON('${JSON.stringify(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}')`);
           } else {
             updateFields.push(`${key} = NULL`);
           }

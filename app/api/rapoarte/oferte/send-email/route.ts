@@ -40,7 +40,7 @@ const bigquery = new BigQuery({
 
 const escapeValue = (val: string | null | undefined): string => {
   if (val === null || val === undefined || val === '') return 'NULL';
-  return `'${String(val).replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
+  return `'${String(val).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
 };
 
 const PDF_COMPLET_STYLES = `
@@ -479,7 +479,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (tip_email === 'oferta' && oferta.status === 'Draft') {
-      const escStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "''");
+      const escStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       await bigquery.query({
         query: `
           UPDATE ${TABLE_OFERTE}

@@ -33,7 +33,7 @@ const UTILIZATORI_TABLE = `\`${PROJECT_ID}.${DATASET}.Utilizatori${tableSuffix}\
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first (ID-uri pot conține '\', ex: proiect_id "...expertiza\Rezistenta")
-    .replace(/'/g, "''");
+    .replace(/'/g, "\\'");
 };
 
 export async function GET(request: NextRequest) {

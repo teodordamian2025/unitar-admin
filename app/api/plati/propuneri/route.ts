@@ -397,7 +397,7 @@ async function rejectPropunere(propunereId: string, motiv: string, userId: strin
     UPDATE \`${PROJECT_ID}.${DATASET}.PlatiPropuneri_v2\`
     SET
       status = 'rejected',
-      motiv_respingere = '${motiv.replace(/'/g, "''")}',
+      motiv_respingere = '${motiv.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}',
       data_respingere = CURRENT_TIMESTAMP(),
       respins_de = '${userId}'
     WHERE id = '${propunereId}'

@@ -524,7 +524,7 @@ async function approveSingle(propunereId: string, userId: string, userName: stri
  */
 async function rejectMultiple(ids: string[], motiv: string, userId: string, userName: string) {
   const idsList = ids.map(id => `'${id}'`).join(',');
-  const motivSanitizat = (motiv || 'Respins de admin').replace(/'/g, "''");
+  const motivSanitizat = (motiv || 'Respins de admin').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
   await bigquery.query(`
     UPDATE \`${PROJECT_ID}.${DATASET}.IncasariPropuneri_v2\`

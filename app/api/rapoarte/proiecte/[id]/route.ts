@@ -116,7 +116,7 @@ const convertBigQueryNumeric = (value: any): number => {
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first
-    .replace(/'/g, "''")     // Escape single quotes
+    .replace(/'/g, "\\'")     // Escape single quotes
     .replace(/\n/g, '\\n')   // Escape newlines
     .replace(/\r/g, '\\r')   // Escape carriage returns
     .replace(/\t/g, '\\t');  // Escape tabs

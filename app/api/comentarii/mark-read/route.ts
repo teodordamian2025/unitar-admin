@@ -27,7 +27,7 @@ const tableSuffix = useV2Tables ? '_v2' : '';
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')
-    .replace(/'/g, "''")
+    .replace(/'/g, "\\'")
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r')
     .replace(/\t/g, '\\t');

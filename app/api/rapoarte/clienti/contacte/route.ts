@@ -109,7 +109,7 @@ export async function POST(request: NextRequest) {
     const escapeString = (val: string | null | undefined): string => {
       if (val === null || val === undefined || val === '') return 'NULL';
       // Escape single quotes și newlines pentru BigQuery string literals
-      return `'${val.replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
+      return `'${val.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
     };
 
     const insertQuery = `
@@ -153,7 +153,7 @@ export async function PUT(request: NextRequest) {
     const escapeValue = (val: string | null | undefined): string => {
       if (val === null || val === undefined || val === '') return 'NULL';
       // Escape single quotes și newlines pentru BigQuery string literals
-      return `'${val.replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
+      return `'${val.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
     };
 
     // Construire update dinamic cu valori inline
@@ -193,7 +193,7 @@ export async function PUT(request: NextRequest) {
     const now = new Date().toISOString();
     updateFields.push(`data_actualizare = TIMESTAMP('${now}')`);
 
-    const escapedId = id.replace(/'/g, "''");
+    const escapedId = id.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const updateQuery = `
       UPDATE ${TABLE_CONTACTE}
       SET ${updateFields.join(', ')}

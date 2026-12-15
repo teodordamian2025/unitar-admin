@@ -52,7 +52,9 @@ const escapeString = (value: string): string => {
   if (!value) return '';
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first
-    .replace(/'/g, "''")     // Escape single quotes
+    // FIX 15.12.2026: BigQuery (GoogleSQL) NU acceptă '' ca escapare - '' închide string-ul și dă
+    // "concatenated string literals must be separated by whitespace". Escaparea corectă e \'.
+    .replace(/'/g, "\\'")    // Escape single quotes
     .replace(/\n/g, '\\n')   // Escape newlines
     .replace(/\r/g, '\\r')   // Escape carriage returns
     .replace(/\t/g, '\\t');  // Escape tabs
@@ -2106,6 +2108,20 @@ export async function POST(request: NextRequest) {
           etapeFacturateCount: etapeFacturate?.length || 0
         });
       }
+
+      // ✅ FIX 15.12.2026: Nu mai raportăm succes dacă factura NU s-a salvat.
+      // Înainte, frontend-ul primea success:true, genera PDF-ul și trimitea la iapp.ro,
+      // care răspundea "Invoice not found" (factura nu exista în FacturiGenerate).
+      // Counter-ul a fost incrementat înainte de INSERT → îl resincronizăm ca să nu rămână gol în numerotare.
+      if (!isEdit && !manual_number && serieForDisplay) {
+        await syncInvoiceCounter(serieForDisplay);
+      }
+
+      const bgMessage = bgError instanceof Error ? bgError.message : String(bgError);
+      return NextResponse.json({
+        success: false,
+        error: `Factura NU a fost salvată în baza de date: ${bgMessage}`
+      }, { status: 500 });
     }
 
     // ✅ RESPONSE complet cu informații Mock/Producție/Edit/Storno și date exacte din frontend + EtapeFacturi + race condition fix

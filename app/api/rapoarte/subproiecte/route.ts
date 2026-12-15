@@ -33,7 +33,7 @@ const PROIECTE_TABLE = `\`${PROJECT_ID}.${DATASET}.Proiecte${tableSuffix}\``;
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first (ID-uri pot conține '\', ex: ID_Proiect "...expertiza\Rezistenta")
-    .replace(/'/g, "''");
+    .replace(/'/g, "\\'");
 };
 
 const formatDateLiteral = (dateString: string | null): string => {

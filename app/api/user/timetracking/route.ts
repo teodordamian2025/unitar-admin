@@ -40,7 +40,7 @@ const escapeString = (value: string): string => {
   if (!value) return '';
   return value
     .replace(/\\/g, '\\\\')     // Escape backslashes first
-    .replace(/'/g, "''")         // Escape single quotes
+    .replace(/'/g, "\\'")         // Escape single quotes
     .replace(/\n/g, '\\n')       // Escape newlines
     .replace(/\r/g, '\\r');      // Escape carriage returns
 };

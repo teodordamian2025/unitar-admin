@@ -30,7 +30,7 @@ const bigquery = new BigQuery({
 // Helper function pentru escape SQL
 const escapeString = (value: string): string => {
   if (!value) return '';
-  return value.replace(/'/g, "''");
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 };
 
 // GET - Citire setări cost

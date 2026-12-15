@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
     const escapeValue = (val: string | null | undefined): string => {
       if (val === null || val === undefined || val === '') return 'NULL';
       // Escape single quotes și newlines pentru BigQuery string literals
-      return `'${String(val).replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
+      return `'${String(val).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
     };
 
     // Salvează în jurnal cu valori inline

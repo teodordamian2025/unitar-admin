@@ -71,7 +71,7 @@ const escapeString = (value: string): string => {
   if (!value) return '';
   return value
     .replace(/\\/g, '\\\\')
-    .replace(/'/g, "''")
+    .replace(/'/g, "\\'")
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r');
 };

@@ -43,7 +43,7 @@ const bigquery = new BigQuery({
 const escapeString = (value: string): string => {
   return value
     .replace(/\\/g, '\\\\')  // Escape backslash first (ID-uri pot conține '\', ex: proiect_id "...expertiza\Rezistenta")
-    .replace(/'/g, "''");
+    .replace(/'/g, "\\'");
 };
 
 // Helper pentru formatare DATE BigQuery - PĂSTRAT și ÎMBUNĂTĂȚIT din codul existent

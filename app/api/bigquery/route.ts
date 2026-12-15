@@ -208,7 +208,7 @@ function generateInsertQuery(dataset: string, table: string, data: any): string 
       `(${columns.map(col => {
         const value = row[col];
         if (value === null || value === undefined) return 'NULL';
-        if (typeof value === 'string') return `'${value.replace(/'/g, "''")}'`;
+        if (typeof value === 'string') return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
         if (typeof value === 'number') return value.toString();
         if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
         return `'${value}'`;
@@ -222,7 +222,7 @@ function generateInsertQuery(dataset: string, table: string, data: any): string 
     const values = columns.map(col => {
       const value = data[col];
       if (value === null || value === undefined) return 'NULL';
-      if (typeof value === 'string') return `'${value.replace(/'/g, "''")}'`;
+      if (typeof value === 'string') return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
       if (typeof value === 'number') return value.toString();
       if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
       return `'${value}'`;
