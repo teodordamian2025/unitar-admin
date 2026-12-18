@@ -28,6 +28,18 @@ const TABLE_PROIECT_COMENTARII = `\`${PROJECT_ID}.${DATASET}.ProiectComentarii${
 const TABLE_CHELTUIELI = `\`${PROJECT_ID}.${DATASET}.ProiecteCheltuieli${tableSuffix}\``;
 const TABLE_SETARI_COSTURI = `\`${PROJECT_ID}.${DATASET}.SetariCosturi${tableSuffix}\``;
 
+// ✅ 23.11.2026: Sarcinile salvează prioritatea pe scala din formulare (Scăzută/Medie/Înaltă/Critică),
+// dar Gantt-ul (filtru, culori, dependențe) folosește scala normala/ridicata/urgent.
+// Expresia SQL mapează ambele scale (case + diacritice ignorate) pe scala Gantt.
+const ganttPriorityExpr = (column: string) => {
+  const key = `REGEXP_REPLACE(NORMALIZE(LOWER(TRIM(COALESCE(${column}, ''))), NFD), r'\\pM', '')`;
+  return `CASE
+          WHEN ${key} IN ('critica', 'urgent', 'urgenta') THEN 'urgent'
+          WHEN ${key} IN ('inalta', 'ridicata', 'mare') THEN 'ridicata'
+          ELSE 'normala'
+        END`;
+};
+
 console.log(`🔧 Gantt Data API - Tables Mode: ${useV2Tables ? 'V2 (Optimized with Partitioning)' : 'V1 (Standard)'}`);
 console.log(`📊 Using tables: Proiecte${tableSuffix}, Subproiecte${tableSuffix}, Sarcini${tableSuffix}, TimeTracking${tableSuffix}, EtapeContract${tableSuffix}, ProiectComentarii${tableSuffix}`);
 
@@ -498,7 +510,7 @@ export async function GET(request: NextRequest) {
           ON tb.proiect_id = dep.proiect_id
           AND dep.data_scadenta < tb.data_scadenta
           AND dep.status = 'finalizata'
-          AND dep.prioritate IN ('urgent', 'ridicata')
+          AND ${ganttPriorityExpr('dep.prioritate')} IN ('urgent', 'ridicata')
         GROUP BY tb.id
       )
       SELECT
@@ -511,7 +523,7 @@ export async function GET(request: NextRequest) {
         tb.proiect_id as parentId,
         COALESCE(td.dependencies, ARRAY<STRING>[]) as dependencies,
         ARRAY(SELECT TRIM(r) FROM UNNEST(SPLIT(COALESCE(rs.all_responsabili, ''), ',')) as r WHERE r != '') as resources,
-        tb.prioritate as priority,
+        ${ganttPriorityExpr('tb.prioritate')} as priority,
         tb.status,
         tb.timp_estimat_total_ore as estimatedHours,
         COALESCE(tts.total_worked_hours, 0) as workedHours,
