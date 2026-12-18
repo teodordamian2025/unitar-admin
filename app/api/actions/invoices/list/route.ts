@@ -235,12 +235,18 @@ export async function GET(request: NextRequest) {
         LOWER(fg.serie) LIKE LOWER(@search) OR
         LOWER(CAST(fg.numar AS STRING)) LIKE LOWER(@search) OR
         LOWER(CONCAT(COALESCE(fg.serie, ''), '-', CAST(fg.numar AS STRING))) LIKE LOWER(@search) OR
+        -- Serie + număr indiferent de separator ("UPA 1265", "UPA-1265", "UPA1265", "UPA/1265")
+        REGEXP_REPLACE(LOWER(CONCAT(COALESCE(fg.serie, ''), CAST(fg.numar AS STRING))), r'[\\s\\-_/.]', '') LIKE @searchCompact OR
         LOWER(fg.client_nume) LIKE LOWER(@search) OR
         LOWER(COALESCE(p.Denumire, '')) LIKE LOWER(@search) OR
         LOWER(fg.proiect_id) LIKE LOWER(@search)
       )`;
       params.search = `%${search.trim()}%`;
       types.search = 'STRING';
+      // Fără separatori; dacă textul e doar separatori, nu potrivește nimic pe această ramură
+      const compact = search.trim().toLowerCase().replace(/[\s\-_/.]/g, '');
+      params.searchCompact = compact ? `%${compact}%` : '\u0000';
+      types.searchCompact = 'STRING';
     }
 
     // ✅ FIX PERFORMANȚĂ: Închide CTE și adaugă COUNT(*) OVER() pentru total count într-un singur query
