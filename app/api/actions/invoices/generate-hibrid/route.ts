@@ -11,6 +11,7 @@ import { BigQuery } from '@google-cloud/bigquery';
 import crypto from 'crypto';
 // ✅ IMPORT funcții pentru generare XML ANAF (FIX ECONNREFUSED - apel direct în loc de fetch)
 import { generateUBLXml, saveXmlToDatabase } from '@/app/api/actions/invoices/generate-xml/route';
+import { isTipClientPersoanaFizica, formatAdresaClient } from '@/lib/client-adresa';
 
 // ✅ MOCK MODE pentru testare e-factura - setează la true pentru teste sigure
 const MOCK_EFACTURA_MODE = false; // ← SCHIMBĂ la false pentru producție reală
@@ -1120,13 +1121,17 @@ export async function POST(request: NextRequest) {
     const descrierePrincipala = primeaLinie.denumire || 'Servicii de consultanță';
 
     // ✅ NOU: Suport pentru persoane fizice - folosește CNP în loc de CUI
-    const isPersoanaFizica = clientInfo?.tip_client === 'persoana_fizica';
+    // tip_client din BD este 'Fizic' (nu doar 'persoana_fizica')
+    const isPersoanaFizica = isTipClientPersoanaFizica(clientInfo?.tip_client);
 
     const safeClientData = clientInfo ? {
       nume: clientInfo.denumire || clientInfo.nume || 'Client din Proiect',
-      cui: isPersoanaFizica ? (clientInfo.cnp || 'CNP necunoscut') : (clientInfo.cui || 'RO00000000'),
+      cui: isPersoanaFizica ? (clientInfo.cnp || clientInfo.cui || 'CNP necunoscut') : (clientInfo.cui || 'RO00000000'),
       nr_reg_com: isPersoanaFizica ? '' : (clientInfo.nrRegCom || clientInfo.nr_reg_com || ''),
       adresa: clientInfo.adresa || 'Adresa client',
+      // Oraș + județ: afișate în PDF și salvate în date_complete_json (regenerare / XML)
+      localitate: clientInfo.localitate || clientInfo.oras || '',
+      judet: clientInfo.judet || '',
       telefon: clientInfo.telefon || 'N/A',
       email: clientInfo.email || 'N/A',
       tip_client: clientInfo.tip_client || 'persoana_juridica'
@@ -1135,6 +1140,8 @@ export async function POST(request: NextRequest) {
       cui: 'RO00000000',
       nr_reg_com: '',
       adresa: 'Adresa client',
+      localitate: '',
+      judet: '',
       telefon: 'N/A',
       email: 'N/A',
       tip_client: 'persoana_juridica'
@@ -1475,7 +1482,7 @@ export async function POST(request: NextRequest) {
                 <div class="info-line"><strong>${cleanNonAscii(safeClientData.nume)}</strong></div>
                 <div class="info-line">${isPersoanaFizica ? 'CNP' : 'CUI'}: ${cleanNonAscii(safeClientData.cui)}</div>
                 ${safeClientData.nr_reg_com ? `<div class="info-line">Nr. Reg. Com.: ${cleanNonAscii(safeClientData.nr_reg_com)}</div>` : ''}
-                <div class="info-line">Adresa: ${cleanNonAscii(safeClientData.adresa)}</div>
+                <div class="info-line">Adresa: ${cleanNonAscii(formatAdresaClient(safeClientData.adresa, safeClientData.localitate, safeClientData.judet))}</div>
                 <div class="info-line">Telefon: ${cleanNonAscii(safeClientData.telefon)}</div>
                 <div class="info-line">Email: ${cleanNonAscii(safeClientData.email)}</div>
             </div>

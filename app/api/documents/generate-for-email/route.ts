@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { BigQuery } from '@google-cloud/bigquery';
 import JSZip from 'jszip';
 import { launchBrowser } from '@/lib/puppeteer-helper';
+import { isTipClientPersoanaFizica, formatAdresaClient } from '@/lib/client-adresa';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -140,7 +141,7 @@ async function generateFacturaPDF(facturaId: string): Promise<{ buffer: Buffer; 
   }];
 
   const contariBancare = await loadContariBancare();
-  const isPersoanaFizica = clientInfo.tip_client === 'persoana_fizica';
+  const isPersoanaFizica = isTipClientPersoanaFizica(clientInfo.tip_client);
 
   const safeFormat = (num: number) => (Number(num) || 0).toFixed(2);
 
@@ -200,7 +201,7 @@ async function generateFacturaPDF(facturaId: string): Promise<{ buffer: Buffer; 
           <div class="info-line"><strong>${cleanNonAscii(clientInfo.nume)}</strong></div>
           <div class="info-line">${isPersoanaFizica ? 'CNP' : 'CUI'}: ${cleanNonAscii(clientInfo.cui)}</div>
           ${!isPersoanaFizica && clientInfo.nr_reg_com ? `<div class="info-line">Nr. Reg. Com.: ${cleanNonAscii(clientInfo.nr_reg_com)}</div>` : ''}
-          <div class="info-line">Adresa: ${cleanNonAscii(clientInfo.adresa)}</div>
+          <div class="info-line">Adresa: ${cleanNonAscii(formatAdresaClient(clientInfo.adresa, clientInfo.localitate || clientInfo.oras, clientInfo.judet))}</div>
           <div class="info-line">Email: ${cleanNonAscii(clientInfo.email)}</div>
         </div>
       </div>

@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { BigQuery } from '@google-cloud/bigquery';
+import { isTipClientPersoanaFizica, formatAdresaClient } from '@/lib/client-adresa';
 
 const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT_ID || 'hale-mode-464009-i6';
 const DATASET = 'PanouControlUnitar';
@@ -291,7 +292,7 @@ export async function POST(request: NextRequest) {
     };
 
     // Detectează dacă clientul este persoană fizică
-    const isPersoanaFizica = clientInfo.tip_client === 'persoana_fizica';
+    const isPersoanaFizica = isTipClientPersoanaFizica(clientInfo.tip_client);
 
     const liniiFactura = dateComplete.liniiFactura || [{
       denumire: 'Servicii facturate',
@@ -591,7 +592,7 @@ export async function POST(request: NextRequest) {
                 <div class="info-line"><strong>${cleanNonAscii(clientInfo.nume)}</strong></div>
                 <div class="info-line">${isPersoanaFizica ? 'CNP' : 'CUI'}: ${cleanNonAscii(clientInfo.cui)}</div>
                 ${!isPersoanaFizica && clientInfo.nr_reg_com ? `<div class="info-line">Nr. Reg. Com.: ${cleanNonAscii(clientInfo.nr_reg_com)}</div>` : ''}
-                <div class="info-line">Adresa: ${cleanNonAscii(clientInfo.adresa)}</div>
+                <div class="info-line">Adresa: ${cleanNonAscii(formatAdresaClient(clientInfo.adresa, clientInfo.localitate || clientInfo.oras, clientInfo.judet))}</div>
                 <div class="info-line">Telefon: ${cleanNonAscii(clientInfo.telefon)}</div>
                 <div class="info-line">Email: ${cleanNonAscii(clientInfo.email)}</div>
             </div>
